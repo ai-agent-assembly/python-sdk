@@ -12,6 +12,33 @@ from agent_assembly.core.transport_security import require_secure_http_url
 from agent_assembly.exceptions import GatewayError
 
 
+def _flat_string_metadata(metadata: dict[str, Any]) -> dict[str, str]:
+    """Reduce edge metadata to the gateway's flat string-to-string contract.
+
+    ``POST /api/v1/topology/edges`` accepts ``metadata_json`` only as a flat JSON
+    object of string keys to string values and answers 400 otherwise
+    (AAASM-6525). ``EdgeEmitter`` runs ``report_edge`` on a daemon thread that
+    logs and swallows errors, so a value the gateway would refuse has to be
+    caught here, where the cause is still named, instead of vanishing as a
+    silent 400. Scalars are stringified (booleans as JSON ``true``/``false``);
+    ``None`` and containers have no faithful string form and are refused.
+    """
+    flat: dict[str, str] = {}
+    for key, value in metadata.items():
+        if not isinstance(key, str):
+            raise ValueError(f"edge metadata key {key!r} must be a str")
+        if isinstance(value, bool):
+            flat[key] = "true" if value else "false"
+        elif isinstance(value, (int, float, str)):
+            flat[key] = str(value)
+        else:
+            raise ValueError(
+                f"edge metadata value for {key!r} must be a str, int, float or bool, "
+                f"not {type(value).__name__}: the gateway accepts a flat string map only"
+            )
+    return flat
+
+
 class GatewayClient:
     """Client for communicating with the Agent Assembly governance gateway.
 
@@ -139,7 +166,7 @@ class GatewayClient:
         source_agent_id: str,
         target_agent_id: str,
         edge_type: str,
-        metadata: dict[str, Any] | None = None,
+        metadata: dict[str, str | int | float | bool] | None = None,
     ) -> dict[str, Any]:
         """
         Report a directed edge between two agents to the topology store.
@@ -148,12 +175,16 @@ class GatewayClient:
             source_agent_id: ID of the source agent
             target_agent_id: ID of the target agent
             edge_type: Semantic type of the edge (e.g. "messages", "delegates_to")
-            metadata: Optional freeform metadata to attach to the edge
+            metadata: Optional flat map of string keys to scalar values (str, int, float,
+                bool) to attach to the edge. Scalars are sent as strings; nested
+                dicts/lists and ``None`` are refused because the gateway accepts a flat
+                string map only.
 
         Returns:
             Response data containing the assigned edge id
 
         Raises:
+            ValueError: If ``metadata`` holds a value the gateway cannot accept.
             GatewayError: If the request fails
         """
         import json as _json
@@ -164,7 +195,7 @@ class GatewayClient:
             "edge_type": edge_type,
         }
         if metadata is not None:
-            body["metadata_json"] = _json.dumps(metadata)
+            body["metadata_json"] = _json.dumps(_flat_string_metadata(metadata))
         try:
             response = self.client.post("/topology/edges", json=body)
             response.raise_for_status()

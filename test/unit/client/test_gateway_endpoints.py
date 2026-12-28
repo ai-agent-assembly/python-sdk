@@ -63,7 +63,7 @@ def test_report_edge_serializes_metadata_and_returns_edge_id() -> None:
     client = GatewayClient(gateway_url="http://gw.test", agent_id="a", api_key="k")
     mock_post = MagicMock(return_value=_ok({"edge_id": "e-9"}))
     with _patch_post(client, mock_post):
-        result = client.report_edge("src", "dst", "delegates_to", {"weight": 2})
+        result = client.report_edge("src", "dst", "delegates_to", {"reason": "subtask"})
 
     assert result == {"edge_id": "e-9"}
     _, kwargs = mock_post.call_args
@@ -72,7 +72,45 @@ def test_report_edge_serializes_metadata_and_returns_edge_id() -> None:
     assert body["target_agent_id"] == "dst"
     assert body["edge_type"] == "delegates_to"
     # metadata is JSON-encoded into metadata_json.
-    assert body["metadata_json"] == '{"weight": 2}'
+    assert body["metadata_json"] == '{"reason": "subtask"}'
+
+
+def test_report_edge_stringifies_scalar_metadata_values() -> None:
+    client = GatewayClient(gateway_url="http://gw.test", agent_id="a", api_key="k")
+    mock_post = MagicMock(return_value=_ok({"edge_id": "e-2"}))
+    with _patch_post(client, mock_post):
+        client.report_edge("src", "dst", "delegates_to", {"weight": 2, "ratio": 0.5, "retry": True, "done": False})
+
+    _, kwargs = mock_post.call_args
+    # The gateway takes a flat string map only (AAASM-6525): scalars go out as strings.
+    assert kwargs["json"]["metadata_json"] == '{"weight": "2", "ratio": "0.5", "retry": "true", "done": "false"}'
+
+
+@pytest.mark.parametrize(
+    "bad_metadata",
+    [
+        {"nested": {"a": "b"}},
+        {"items": ["a", "b"]},
+        {"missing": None},
+    ],
+)
+def test_report_edge_refuses_values_the_gateway_would_reject(bad_metadata: dict[str, Any]) -> None:
+    client = GatewayClient(gateway_url="http://gw.test", agent_id="a", api_key="k")
+    mock_post = MagicMock(return_value=_ok({"edge_id": "never"}))
+    with _patch_post(client, mock_post), pytest.raises(ValueError, match="flat string map"):
+        client.report_edge("src", "dst", "delegates_to", bad_metadata)
+
+    # Refused client-side, before any request, so the failure is not a swallowed 400.
+    mock_post.assert_not_called()
+
+
+def test_report_edge_refuses_non_string_metadata_key() -> None:
+    client = GatewayClient(gateway_url="http://gw.test", agent_id="a", api_key="k")
+    mock_post = MagicMock(return_value=_ok({"edge_id": "never"}))
+    with _patch_post(client, mock_post), pytest.raises(ValueError, match="must be a str"):
+        client.report_edge("src", "dst", "delegates_to", {1: "x"})  # type: ignore[dict-item]  # deliberately wrong key type
+
+    mock_post.assert_not_called()
 
 
 def test_report_edge_omits_metadata_json_when_metadata_none() -> None:
